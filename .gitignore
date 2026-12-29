@@ -1,0 +1,8 @@
+.env
+.venv/
+outputs/
+__pycache__/
+*.pyc
+sample_resume.pdf
+training/
+.vscode/
