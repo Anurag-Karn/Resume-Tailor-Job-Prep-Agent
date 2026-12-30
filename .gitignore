@@ -6,3 +6,4 @@ __pycache__/
 sample_resume.pdf
 training/
 .vscode/
+.pytest_cache/
