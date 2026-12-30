@@ -6,6 +6,7 @@ from pathlib import Path
 
 from src.parser import read_resume_pdf
 from src.schemas import ResumeProfile
+from src.guardrails import MAX_SEARCH_CHARS, truncate_text, invoke_with_retry
 
 load_dotenv()
 
@@ -27,7 +28,7 @@ def parse_resume_pdf(file_path: str) -> dict:
         return {"error": pdf_result["error"]}
 
     try:
-        profile: ResumeProfile = _structured_resume_llm.invoke(
+        profile: ResumeProfile = invoke_with_retry(_structured_resume_llm.invoke,
             f"Extract the candidate's structured profile from this resume text:\n\n{pdf_result['text']}"
         )
         return profile.model_dump()
@@ -47,9 +48,10 @@ def search_web(query: str) -> str:
         results = DDGS().text(query, max_results=3)
         if not results:
             return "No search results found."
-        return "\n".join(
+        raw_output = "\n".join(
             f"- {r.get('title', 'No title')}: {r.get('body', '')}" for r in results
         )
+        return truncate_text(raw_output, max_chars = MAX_SEARCH_CHARS, label = "search_web")
     except Exception as e:
         return f"Search failed: {e}"
 

@@ -10,6 +10,7 @@ from langgraph.prebuilt import ToolNode
 from src.formatter import format_package_markdown
 from src.schemas import JobPrepPackage
 from src.tools import ALL_TOOLS
+from src.guardrails import MAX_JD_CHARS, audit_package, invoke_with_retry, truncate_text
 
 load_dotenv()
 
@@ -31,7 +32,12 @@ def _build_writer_context(messages) -> str:
 
 def build_agent(model_name: str = "gemini-3.5-flash-lite"):
     """Compiles and returns the multi-node LangGraph Resume Tailor & Job Prep Agent."""
-    llm = ChatGoogleGenerativeAI(model=model_name)
+    llm = ChatGoogleGenerativeAI(
+        model=model_name,
+        timeout = 30,
+        max_output_tokens = 2048,    
+    )
+    
     llm_with_tools = llm.bind_tools(ALL_TOOLS)
     writer_llm = llm.with_structured_output(JobPrepPackage)
 
@@ -48,7 +54,9 @@ def build_agent(model_name: str = "gemini-3.5-flash-lite"):
     )
 
     def agent_node(state: AgentState):
-        response = llm_with_tools.invoke([system_prompt] + state["messages"])
+
+        response =  invoke_with_retry(llm_with_tools.invoke,[system_prompt] + state["messages"])
+
         return {"messages": [response]}
 
     def writer_node(state: AgentState):
@@ -66,8 +74,26 @@ def build_agent(model_name: str = "gemini-3.5-flash-lite"):
             f"=== GATHERED CONTEXT ===\n{context}"
         )
         try:
-            package: JobPrepPackage = writer_llm.invoke(writer_prompt)
+            package: JobPrepPackage = invoke_with_retry(writer_llm.invoke,writer_prompt)
             markdown_report = format_package_markdown(package)
+
+            tool_context = "\n".join(
+                str(m.content)
+                for m in state["messages"]
+                if getattr(m,"type","") == "tool"
+            )
+
+            warnings = audit_package(package,tool_context)
+
+            if warnings:
+                print(f">>> [GUARDRAIL WARNINGS] {len(warnings)} issue(s) flagged.")
+                warning_block = "\n\n---\n### Guardrail Audit Notes\n" + "\n".join(
+                    f"- {w}" for w in warnings
+                )
+                markdown_report += warning_block
+            else:
+                print(">>> [GUARDRAIL OK] Package passed all audit checks.")
+
             return {
                 "messages": [AIMessage(content=markdown_report)],
                 "prep_package": package.model_dump(),
@@ -142,9 +168,14 @@ def run_job_prep(
 ) -> str:
     """Runs the full end-to-end 4-part Job Prep workflow for a specific application."""
     if job_description.strip():
+
+        safe_jd = truncate_text(
+            job_description,max_chars=MAX_JD_CHARS, label = "Job Description"
+        )
+        
         jd_block = (
             f"Here is the exact Job Description provided by the user:\n"
-            f"\"\"\"\n{job_description.strip()}\n\"\"\"\n"
+            f"\"\"\"\n{safe_jd}\n\"\"\"\n"
             "Extract required skills directly from this Job Description, and use search_web "
             "only once to gather brief context on the company's products or engineering culture."
         )
